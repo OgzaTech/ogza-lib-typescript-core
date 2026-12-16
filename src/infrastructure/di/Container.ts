@@ -1,60 +1,45 @@
 import { Result } from "../../logic/Result";
-import { 
-  IContainer, 
-  ServiceDescriptor, 
-  ServiceLifetime 
-} from "./IContainer";
+import { IContainer, ServiceDescriptor, ServiceLifetime } from "./IContainer";
 
-/**
- * Simple Dependency Injection Container
- */
+type ResolveFrame = { token: string | symbol; lifetime: ServiceLifetime };
+
 export class Container implements IContainer {
   private services: Map<string | symbol, ServiceDescriptor> = new Map();
-  private singletons: Map<string | symbol, any> = new Map();
+  private singletonInstances: Map<string | symbol, any> = new Map();
+  private singletonPromises: Map<string | symbol, Promise<any>> = new Map();
   private scopedInstances: Map<string | symbol, any> = new Map();
   private parent?: Container;
+  private disposed = false;
+  private resolveStack: ResolveFrame[] = [];
 
   constructor(parent?: Container) {
     this.parent = parent;
   }
 
   registerTransient<T>(token: string | symbol, factory: () => T): void {
-    this.services.set(token, {
-      token,
-      factory,
-      lifetime: ServiceLifetime.Transient
-    });
+    this.services.set(token, { token, factory, lifetime: ServiceLifetime.Transient });
   }
 
   registerSingleton<T>(token: string | symbol, factory: () => T): void {
-    this.services.set(token, {
-      token,
-      factory,
-      lifetime: ServiceLifetime.Singleton
-    });
+    this.services.set(token, { token, factory, lifetime: ServiceLifetime.Singleton });
   }
 
   registerScoped<T>(token: string | symbol, factory: () => T): void {
-    this.services.set(token, {
-      token,
-      factory,
-      lifetime: ServiceLifetime.Scoped
-    });
+    this.services.set(token, { token, factory, lifetime: ServiceLifetime.Scoped });
   }
 
   registerInstance<T>(token: string | symbol, instance: T): void {
-    this.singletons.set(token, instance);
+    this.root.singletonInstances.set(token, instance);
     this.services.set(token, {
       token,
       factory: () => instance,
-      lifetime: ServiceLifetime.Singleton
+      lifetime: ServiceLifetime.Singleton,
     });
   }
 
   resolve<T>(token: string | symbol): Result<T> {
     try {
-      const instance = this.resolveInternal<T>(token);
-      return Result.ok(instance);
+      return Result.ok(this.resolveInternal<T>(token));
     } catch (error) {
       return Result.fail(`Failed to resolve '${String(token)}': ${error}`);
     }
@@ -62,20 +47,20 @@ export class Container implements IContainer {
 
   async resolveAsync<T>(token: string | symbol): Promise<Result<T>> {
     try {
-      const instance = await this.resolveInternalAsync<T>(token);
-      return Result.ok(instance);
+      return Result.ok(await this.resolveInternalAsync<T>(token));
     } catch (error) {
       return Result.fail(`Failed to resolve '${String(token)}': ${error}`);
     }
   }
 
   isRegistered(token: string | symbol): boolean {
-    return this.services.has(token) || (this.parent?.isRegistered(token) ?? false);
+    return this.findDescriptor(token) !== undefined;
   }
 
   clear(): void {
     this.services.clear();
-    this.singletons.clear();
+    this.singletonInstances.clear();
+    this.singletonPromises.clear();
     this.scopedInstances.clear();
   }
 
@@ -83,101 +68,126 @@ export class Container implements IContainer {
     return new Container(this);
   }
 
+  dispose(): void {
+    this.scopedInstances.clear();
+    this.singletonPromises.clear();
+    this.disposed = true;
+  }
+
+  private get root(): Container {
+    return this.parent ? this.parent.root : this;
+  }
+
+  private findDescriptor(token: string | symbol): ServiceDescriptor | undefined {
+    return this.services.get(token) ?? this.parent?.findDescriptor(token);
+  }
+
   private resolveInternal<T>(token: string | symbol): T {
-    // Check service registration
-    const descriptor = this.services.get(token);
-    
+    if (this.disposed) {
+      throw new Error(`Container is disposed`);
+    }
+
+    const descriptor = this.findDescriptor(token);
     if (!descriptor) {
-      // Try parent container
-      if (this.parent) {
-        return this.parent.resolveInternal<T>(token);
-      }
       throw new Error(`Service '${String(token)}' not registered`);
     }
 
-    // Handle different lifetimes
-    switch (descriptor.lifetime) {
-      case ServiceLifetime.Singleton:
-        return this.resolveSingleton<T>(token, descriptor);
-        
-      case ServiceLifetime.Scoped:
-        return this.resolveScoped<T>(token, descriptor);
-        
-      case ServiceLifetime.Transient:
-      default:
-        return descriptor.factory() as T;
+    if (this.resolveStack.some((f) => f.token === token)) {
+      throw new Error(`Circular dependency detected for '${String(token)}'`);
+    }
+
+    this.resolveStack.push({ token, lifetime: descriptor.lifetime });
+    try {
+      switch (descriptor.lifetime) {
+        case ServiceLifetime.Singleton: {
+          const root = this.root;
+          if (root.singletonInstances.has(token)) {
+            return root.singletonInstances.get(token) as T;
+          }
+          const instance = descriptor.factory() as T;
+          root.singletonInstances.set(token, instance);
+          return instance;
+        }
+
+        case ServiceLifetime.Scoped: {
+          const parentInStack = this.resolveStack
+            .slice(0, -1)
+            .some((f) => f.lifetime === ServiceLifetime.Singleton);
+          if (parentInStack) {
+            throw new Error(
+              `Captive dependency: Singleton cannot capture Scoped service '${String(token)}'`
+            );
+          }
+          if (this.scopedInstances.has(token)) {
+            return this.scopedInstances.get(token) as T;
+          }
+          const instance = descriptor.factory() as T;
+          this.scopedInstances.set(token, instance);
+          return instance;
+        }
+
+        case ServiceLifetime.Transient:
+        default:
+          return descriptor.factory() as T;
+      }
+    } finally {
+      this.resolveStack.pop();
     }
   }
 
   private async resolveInternalAsync<T>(token: string | symbol): Promise<T> {
-    const descriptor = this.services.get(token);
-    
+    if (this.disposed) {
+      throw new Error(`Container is disposed`);
+    }
+
+    const descriptor = this.findDescriptor(token);
     if (!descriptor) {
-      if (this.parent) {
-        return this.parent.resolveInternalAsync<T>(token);
-      }
       throw new Error(`Service '${String(token)}' not registered`);
     }
 
+    // Note: resolveStack is not used here — it persists across await points and would
+    // cause false "circular" positives when the same singleton is resolved in parallel.
+    // Singleton deduplication is handled via singletonPromises caching instead.
+
     switch (descriptor.lifetime) {
-      case ServiceLifetime.Singleton:
-        return this.resolveSingletonAsync<T>(token, descriptor);
-        
-      case ServiceLifetime.Scoped:
-        return this.resolveScopedAsync<T>(token, descriptor);
-        
-      case ServiceLifetime.Transient:
-      default:
+      case ServiceLifetime.Singleton: {
+        const root = this.root;
+        if (root.singletonInstances.has(token)) {
+          return root.singletonInstances.get(token) as T;
+        }
+        // Cache the promise before awaiting — prevents parallel calls from running factory twice
+        if (root.singletonPromises.has(token)) {
+          return (await root.singletonPromises.get(token)) as T;
+        }
+        const promise = Promise.resolve(descriptor.factory())
+          .then((instance) => {
+            root.singletonInstances.set(token, instance);
+            root.singletonPromises.delete(token);
+            return instance as T;
+          })
+          .catch((err) => {
+            root.singletonPromises.delete(token); // allow retry on failure
+            throw err;
+          });
+        root.singletonPromises.set(token, promise);
+        return await promise;
+      }
+
+      case ServiceLifetime.Scoped: {
+        if (this.scopedInstances.has(token)) {
+          return this.scopedInstances.get(token) as T;
+        }
         const result = descriptor.factory();
-        return result instanceof Promise ? await result : result as T;
+        const instance = result instanceof Promise ? await result : (result as T);
+        this.scopedInstances.set(token, instance);
+        return instance;
+      }
+
+      case ServiceLifetime.Transient:
+      default: {
+        const result = descriptor.factory();
+        return result instanceof Promise ? await result : (result as T);
+      }
     }
-  }
-
-  private resolveSingleton<T>(token: string | symbol, descriptor: ServiceDescriptor): T {
-    if (this.singletons.has(token)) {
-      return this.singletons.get(token) as T;
-    }
-
-    const instance = descriptor.factory() as T;
-    this.singletons.set(token, instance);
-    return instance;
-  }
-
-  private async resolveSingletonAsync<T>(
-    token: string | symbol, 
-    descriptor: ServiceDescriptor
-  ): Promise<T> {
-    if (this.singletons.has(token)) {
-      return this.singletons.get(token) as T;
-    }
-
-    const result = descriptor.factory();
-    const instance = result instanceof Promise ? await result : result as T;
-    this.singletons.set(token, instance);
-    return instance;
-  }
-
-  private resolveScoped<T>(token: string | symbol, descriptor: ServiceDescriptor): T {
-    if (this.scopedInstances.has(token)) {
-      return this.scopedInstances.get(token) as T;
-    }
-
-    const instance = descriptor.factory() as T;
-    this.scopedInstances.set(token, instance);
-    return instance;
-  }
-
-  private async resolveScopedAsync<T>(
-    token: string | symbol, 
-    descriptor: ServiceDescriptor
-  ): Promise<T> {
-    if (this.scopedInstances.has(token)) {
-      return this.scopedInstances.get(token) as T;
-    }
-
-    const result = descriptor.factory();
-    const instance = result instanceof Promise ? await result : result as T;
-    this.scopedInstances.set(token, instance);
-    return instance;
   }
 }

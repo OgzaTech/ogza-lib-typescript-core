@@ -3,7 +3,6 @@ import { DomainEvents } from '../events/DomainEvents';
 import { IDomainEvent } from '../events/IDomainEvent';
 import { UniqueEntityID } from '../UniqueEntityID';
 
-// 1. Mock Event
 class UserCreatedEvent implements IDomainEvent {
   public dateTimeOccurred: Date;
   public user: MockUserAggregate;
@@ -18,7 +17,6 @@ class UserCreatedEvent implements IDomainEvent {
   }
 }
 
-// 2. Mock Aggregate
 class MockUserAggregate extends AggregateRoot<{ name: string }> {
   get id(): UniqueEntityID { return this._id; }
 
@@ -28,42 +26,28 @@ class MockUserAggregate extends AggregateRoot<{ name: string }> {
 
   public static create(name: string): MockUserAggregate {
     const user = new MockUserAggregate({ name });
-    // Event ekliyoruz
     user.addDomainEvent(new UserCreatedEvent(user));
     return user;
   }
 }
 
-// 3. Test
 describe('AggregateRoot & DomainEvents', () => {
-  
+
   beforeEach(() => {
     DomainEvents.clearHandlers();
   });
 
-  it('should dispatch event when marked and dispatched', () => {
-    // A. Handler (Dinleyici) DÜZELTME:
-    // Parametre olarak 'UserCreatedEvent' değil, genel 'IDomainEvent' almalı.
-    const handlerMock = jest.fn((event: IDomainEvent) => {
-      // İçeride güvenli dönüşüm (casting) yapıyoruz
-      const userEvent = event as UserCreatedEvent;
-      console.log(`[Event Handled]: User created -> ${userEvent.user.props.name}`);
-    });
+  it('should dispatch event when aggregate is dispatched', async () => {
+    const handlerMock = jest.fn();
+    DomainEvents.register(handlerMock, UserCreatedEvent.name, 'UserEvent');
 
-    // B. Dinleyiciyi sisteme kaydet
-    DomainEvents.register(handlerMock, UserCreatedEvent.name,"UserEvent");
+    const user = MockUserAggregate.create('Oğuzhan');
 
-    // C. Aggregate oluştur
-    const user = MockUserAggregate.create("Oğuzhan");
-
-    // D. Henüz dispatch edilmediği için çalışmamalı
     expect(handlerMock).not.toHaveBeenCalled();
 
-    // E. Veritabanına kaydetmiş gibi Dispatch et
-    DomainEvents.dispatchEventsForAggregate(user.id);
+    await DomainEvents.dispatchEventsForAggregate(user);
 
-    // F. Şimdi çalışmalı
     expect(handlerMock).toHaveBeenCalled();
-    expect(user.domainEvents.length).toBe(0); 
+    expect(user.domainEvents.length).toBe(0);
   });
 });

@@ -1,147 +1,96 @@
 import { IDomainEvent } from "./IDomainEvent";
-import { UniqueEntityID } from "../UniqueEntityID";
 import { AggregateRoot } from "../AggregateRoot";
 
-type EventHandler = (event: IDomainEvent) => void;
+type EventHandler = (event: IDomainEvent) => Promise<void> | void;
 
 /**
- * Domain Event Dispatcher
- * NOT: Global static state kullanır, test ortamlarında dikkatli kullanılmalı
+ * Domain Event Dispatcher — instance-less static handler registry.
+ *
+ * markedAggregates global state kaldırıldı; aggregate'ler kendi event listelerini
+ * yönetir. Dispatch trigger'ı (save sonrası) uygulama katmanının sorumluluğundadır.
  */
 export class DomainEvents {
-  // Event adı -> (Subscriber ID -> Handler fonksiyonu)
   private static handlersMap: Map<string, Map<string, EventHandler>> = new Map();
-  
-  // Dispatch bekleyen aggregate'ler
-  private static markedAggregates: AggregateRoot<any>[] = [];
 
   /**
-   * Event dinleyici kaydeder (Idempotent)
-   * Aynı subscriberId ile tekrar kayıt yapılırsa güncellenir
+   * Event dinleyici kaydeder (Idempotent — aynı subscriberId ile tekrar register günceller)
    */
   public static register(
-    callback: EventHandler, 
-    eventClassName: string, 
+    callback: EventHandler,
+    eventClassName: string,
     subscriberId: string
   ): void {
     if (!this.handlersMap.has(eventClassName)) {
       this.handlersMap.set(eventClassName, new Map());
     }
-
-    const subscribers = this.handlersMap.get(eventClassName)!;
-    subscribers.set(subscriberId, callback);
-
-    console.log(
-      `[DomainEvents] '${subscriberId}' subscribed to '${eventClassName}'. Total: ${subscribers.size}`
-    );
+    this.handlersMap.get(eventClassName)!.set(subscriberId, callback);
   }
 
   /**
    * Event dinleyici kaydını siler
    */
   public static unregister(eventClassName: string, subscriberId: string): void {
-    if (this.handlersMap.has(eventClassName)) {
-      const subscribers = this.handlersMap.get(eventClassName)!;
-      const deleted = subscribers.delete(subscriberId);
-      
-      if (deleted) {
-        console.log(`[DomainEvents] '${subscriberId}' unsubscribed from '${eventClassName}'`);
-      }
-      
-      // Event için dinleyici kalmadıysa map'ten de sil
-      if (subscribers.size === 0) {
-        this.handlersMap.delete(eventClassName);
-      }
+    const subscribers = this.handlersMap.get(eventClassName);
+    if (!subscribers) return;
+
+    subscribers.delete(subscriberId);
+    if (subscribers.size === 0) {
+      this.handlersMap.delete(eventClassName);
     }
   }
 
   /**
-   * Event'i hemen dispatch eder
+   * Event'i dispatch eder. Async handler'lar await edilir.
+   * Handler hataları yutulmaz — console.error ile loglanır ve sonraki handler'a geçilir.
    */
-  public static dispatch(event: IDomainEvent): void {
+  public static async dispatch(event: IDomainEvent): Promise<void> {
     const eventClassName = event.constructor.name;
+    const subscribers = this.handlersMap.get(eventClassName);
+    if (!subscribers) return;
 
-    if (this.handlersMap.has(eventClassName)) {
-      const subscribers = this.handlersMap.get(eventClassName)!;
-      
-      for (const [subscriberId, handler] of subscribers.entries()) {
-        try {
-          handler(event);
-        } catch (error) {
-          console.error(
-            `[DomainEvents] Handler '${subscriberId}' failed for '${eventClassName}':`, 
-            error
-          );
-        }
+    for (const [subscriberId, handler] of subscribers.entries()) {
+      try {
+        await handler(event);
+      } catch (error) {
+        console.error(
+          `[DomainEvents] Handler '${subscriberId}' failed for '${eventClassName}':`,
+          error
+        );
       }
     }
   }
 
   /**
-   * Aggregate'i dispatch listesine ekler
+   * Aggregate'in tüm bekleyen event'lerini dispatch eder, ardından temizler.
+   * Repository.save() sonrasında uygulama katmanından çağrılır.
    */
-  public static markAggregateForDispatch(aggregate: AggregateRoot<any>): void {
-    const found = this.markedAggregates.find((a) => a.equals(aggregate));
-    if (!found) {
-      this.markedAggregates.push(aggregate);
+  public static async dispatchEventsForAggregate(
+    aggregate: AggregateRoot<any>
+  ): Promise<void> {
+    for (const event of aggregate.domainEvents) {
+      await this.dispatch(event);
     }
+    aggregate.clearEvents();
   }
 
-  /**
-   * Belirli bir aggregate'in tüm event'lerini dispatch eder
-   */
-  public static dispatchEventsForAggregate(id: UniqueEntityID): void {
-    const aggregate = this.markedAggregates.find((a) => a['_id'].equals(id));
-
-    if (aggregate) {
-      // Event'leri dispatch et
-      aggregate.domainEvents.forEach((event: IDomainEvent) => {
-        this.dispatch(event);
-      });
-      
-      // Aggregate'i temizle
-      aggregate.clearEvents();
-      
-      // Listeden kaldır
-      this.markedAggregates = this.markedAggregates.filter((a) => !a.equals(aggregate));
-    }
-  }
-
-  /**
-   * Tüm handler'ları temizler (Test için)
-   */
+  /** Tüm handler'ları temizler (test için) */
   public static clearHandlers(): void {
     this.handlersMap.clear();
-    console.log('[DomainEvents] All handlers cleared');
   }
 
-  /**
-   * Bekleyen aggregate'leri temizler (Test için)
-   */
-  public static clearMarkedAggregates(): void {
-    this.markedAggregates = [];
-    console.log('[DomainEvents] All marked aggregates cleared');
-  }
-
-  /**
-   * Hem handler'ları hem aggregate'leri temizler (Test için)
-   */
+  /** Tüm handler'ları temizler (test için — clearHandlers takma adı) */
   public static clearAll(): void {
     this.clearHandlers();
-    this.clearMarkedAggregates();
   }
 
-  /**
-   * Debug için mevcut durumu gösterir
-   */
+  /** Debug için mevcut handler durumunu döndürür */
   public static getState() {
     return {
       registeredEvents: Array.from(this.handlersMap.keys()),
       subscriberCounts: Array.from(this.handlersMap.entries()).map(([event, subs]) => ({
         event,
-        count: subs.size
+        count: subs.size,
       })),
-      markedAggregatesCount: this.markedAggregates.length
     };
   }
 }

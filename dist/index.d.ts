@@ -92,6 +92,24 @@ declare class Guard {
     static againstPattern(pattern: RegExp, text: string, argumentName?: string): GuardResponse;
 }
 
+/**
+ * Structured error — Result ve Guard'ın v2 hata modeli.
+ *
+ * Faz 2'de Result<T, E> generic parametresi bu interface'i extend edecek.
+ * Localization presentation katmanında code + params'a göre yapılır; bu katmanda olmaz.
+ */
+interface CoreError {
+    /** Makine tarafından okunabilir hata kodu (örn. "VALIDATION_REQUIRED") */
+    readonly code: string;
+    /** Localization için parametreler — kullanıcı mesajı üretmek presentation'ın sorumluluğu */
+    readonly params?: Readonly<Record<string, string | number | boolean>>;
+    /**
+     * Teknik iç hata (stack trace, DB error vb.)
+     * HTTP response'a veya kullanıcıya asla taşınmaz.
+     */
+    readonly cause?: unknown;
+}
+
 declare abstract class ApplicationError extends Error {
     readonly code: string;
     readonly details?: any;
@@ -797,62 +815,34 @@ interface IDomainEvent {
     getAggregateId(): UniqueEntityID;
 }
 
-interface ILogger {
-    debug(message: string, ...meta: any[]): void;
-    info(message: string, ...meta: any[]): void;
-    warn(message: string, ...meta: any[]): void;
-    error(message: string, ...meta: any[]): void;
-}
-
 /**
- * Aggregate Root - Domain Event yönetimi yapan Entity
+ * Aggregate Root — domain event listesini tutan Entity.
  *
- * DDD'de Aggregate Root, transaction boundary'si ve consistency garantisi sağlar.
- * Tüm domain event'leri aggregate root üzerinden yönetilir.
+ * addDomainEvent() yalnızca _domainEvents array'ine push yapar.
+ * Dispatch trigger'ı (save sonrası) uygulama katmanının sorumluluğundadır;
+ * DomainEvents.dispatchEventsForAggregate(aggregate) ile tetiklenir.
  */
 declare abstract class AggregateRoot<T> extends Entity<T> {
     private _domainEvents;
-    private static _logger?;
-    /**
-     * Logger instance'ını static olarak set eder
-     * Application başlangıcında bir kez çağrılmalı
-     */
-    static setLogger(logger: ILogger): void;
-    /**
-     * Domain event listesini döndürür
-     */
-    get domainEvents(): IDomainEvent[];
-    /**
-     * Aggregate'e yeni bir domain event ekler
-     * Event otomatik olarak dispatch için işaretlenir
-     */
+    get domainEvents(): ReadonlyArray<IDomainEvent>;
     protected addDomainEvent(domainEvent: IDomainEvent): void;
-    /**
-     * Tüm domain event'leri temizler
-     * Genelde dispatch sonrası çağrılır
-     */
     clearEvents(): void;
-    /**
-     * Domain event ekleme loglaması (opsiyonel)
-     * Logger inject edilmişse çalışır, yoksa sessiz kalır
-     */
-    private logDomainEventAdded;
 }
 
 declare class TenantId extends UniqueEntityID {
 }
 
-type EventHandler$1 = (event: IDomainEvent) => void;
+type EventHandler$1 = (event: IDomainEvent) => Promise<void> | void;
 /**
- * Domain Event Dispatcher
- * NOT: Global static state kullanır, test ortamlarında dikkatli kullanılmalı
+ * Domain Event Dispatcher — instance-less static handler registry.
+ *
+ * markedAggregates global state kaldırıldı; aggregate'ler kendi event listelerini
+ * yönetir. Dispatch trigger'ı (save sonrası) uygulama katmanının sorumluluğundadır.
  */
 declare class DomainEvents {
     private static handlersMap;
-    private static markedAggregates;
     /**
-     * Event dinleyici kaydeder (Idempotent)
-     * Aynı subscriberId ile tekrar kayıt yapılırsa güncellenir
+     * Event dinleyici kaydeder (Idempotent — aynı subscriberId ile tekrar register günceller)
      */
     static register(callback: EventHandler$1, eventClassName: string, subscriberId: string): void;
     /**
@@ -860,39 +850,26 @@ declare class DomainEvents {
      */
     static unregister(eventClassName: string, subscriberId: string): void;
     /**
-     * Event'i hemen dispatch eder
+     * Event'i dispatch eder. Async handler'lar await edilir.
+     * Handler hataları yutulmaz — console.error ile loglanır ve sonraki handler'a geçilir.
      */
-    static dispatch(event: IDomainEvent): void;
+    static dispatch(event: IDomainEvent): Promise<void>;
     /**
-     * Aggregate'i dispatch listesine ekler
+     * Aggregate'in tüm bekleyen event'lerini dispatch eder, ardından temizler.
+     * Repository.save() sonrasında uygulama katmanından çağrılır.
      */
-    static markAggregateForDispatch(aggregate: AggregateRoot<any>): void;
-    /**
-     * Belirli bir aggregate'in tüm event'lerini dispatch eder
-     */
-    static dispatchEventsForAggregate(id: UniqueEntityID): void;
-    /**
-     * Tüm handler'ları temizler (Test için)
-     */
+    static dispatchEventsForAggregate(aggregate: AggregateRoot<any>): Promise<void>;
+    /** Tüm handler'ları temizler (test için) */
     static clearHandlers(): void;
-    /**
-     * Bekleyen aggregate'leri temizler (Test için)
-     */
-    static clearMarkedAggregates(): void;
-    /**
-     * Hem handler'ları hem aggregate'leri temizler (Test için)
-     */
+    /** Tüm handler'ları temizler (test için — clearHandlers takma adı) */
     static clearAll(): void;
-    /**
-     * Debug için mevcut durumu gösterir
-     */
+    /** Debug için mevcut handler durumunu döndürür */
     static getState(): {
         registeredEvents: string[];
         subscriberCounts: {
             event: string;
             count: number;
         }[];
-        markedAggregatesCount: number;
     };
 }
 
@@ -1260,6 +1237,13 @@ interface IRepository<T, E = string> {
     exists(id: string | number): Promise<Result<boolean, E>>;
     count(): Promise<Result<number, E>>;
     findAll(options?: Partial<IPaginationRequest>): Promise<Result<T[], E>>;
+}
+
+interface ILogger {
+    debug(message: string, ...meta: any[]): void;
+    info(message: string, ...meta: any[]): void;
+    warn(message: string, ...meta: any[]): void;
+    error(message: string, ...meta: any[]): void;
 }
 
 interface IAppConfig {
@@ -2409,8 +2393,8 @@ interface IUnitOfWork {
     execute<T>(work: () => Promise<Result<T>>): Promise<Result<T>>;
 }
 /**
- * Transaction Manager
- * Nested transaction desteği ile
+ * Transaction Manager — Nested transaction desteği için sözleşme.
+ * BaseUnitOfWork tarafından implement edilmez; ORM'e özgü adaptörlerde kullanılır.
  */
 interface ITransactionManager {
     /**
@@ -2471,23 +2455,33 @@ interface TransactionOptions {
     readOnly?: boolean;
 }
 
+type TxState = "IDLE" | "BEGINNING" | "ACTIVE" | "COMMITTING" | "ROLLING_BACK" | "FAILED" | "UNKNOWN";
 /**
  * Base Unit of Work Implementation
- * Abstract class - Her ORM için extend edilmeli
+ * Abstract class — her ORM için extend edilmeli.
+ *
+ * Durum makinesi:
+ *   IDLE → BEGINNING → ACTIVE → COMMITTING → IDLE (başarılı)
+ *                             ↘ ROLLING_BACK → IDLE (rollback)
+ *                             ↘ UNKNOWN (commit belirsiz — driver exception)
+ *   Herhangi bir adımda FAILED (kurtarılamaz hata)
  */
 declare abstract class BaseUnitOfWork implements IUnitOfWork {
-    private _isActive;
+    private _state;
     isActive(): boolean;
+    getState(): TxState;
     begin(): Promise<Result<void>>;
     commit(): Promise<Result<void>>;
     rollback(): Promise<Result<void>>;
     /**
-     * Transaction içinde iş yap - auto commit/rollback
+     * Transaction içinde iş yap — auto commit/rollback.
+     *
+     * - work() Result.fail döndürürse: rollback, work sonucu döner
+     * - work() exception atarsa: rollback, operationError + rollbackError birlikte döner
+     * - commit başarısız: rollback denenir, hata döner
      */
     execute<T>(work: () => Promise<Result<T>>): Promise<Result<T>>;
-    /**
-     * Abstract methods - ORM'e göre implement edilmeli
-     */
+    private safeRollback;
     protected abstract beginTransaction(): Promise<Result<void>>;
     protected abstract commitTransaction(): Promise<Result<void>>;
     protected abstract rollbackTransaction(): Promise<Result<void>>;
@@ -2969,6 +2963,10 @@ interface IContainer {
      * Child scope oluştur (scoped services için)
      */
     createScope(): IContainer;
+    /**
+     * Scope'u kapat — scoped instance'ları temizle, yeniden kullanım yasak
+     */
+    dispose(): void;
 }
 /**
  * Injectable Decorator için metadata key
@@ -2979,14 +2977,14 @@ declare const INJECTABLE_METADATA_KEY: unique symbol;
  */
 declare const INJECT_METADATA_KEY: unique symbol;
 
-/**
- * Simple Dependency Injection Container
- */
 declare class Container implements IContainer {
     private services;
-    private singletons;
+    private singletonInstances;
+    private singletonPromises;
     private scopedInstances;
     private parent?;
+    private disposed;
+    private resolveStack;
     constructor(parent?: Container);
     registerTransient<T>(token: string | symbol, factory: () => T): void;
     registerSingleton<T>(token: string | symbol, factory: () => T): void;
@@ -2997,12 +2995,11 @@ declare class Container implements IContainer {
     isRegistered(token: string | symbol): boolean;
     clear(): void;
     createScope(): IContainer;
+    dispose(): void;
+    private get root();
+    private findDescriptor;
     private resolveInternal;
     private resolveInternalAsync;
-    private resolveSingleton;
-    private resolveSingletonAsync;
-    private resolveScoped;
-    private resolveScopedAsync;
 }
 
 /**
@@ -3389,4 +3386,4 @@ declare const tr: {
  */
 declare function deepEqual(obj1: any, obj2: any): boolean;
 
-export { AggregateRoot, ApiResponse, AppConfigSchema, AppError, ApplicationError, AsyncState, AuthConfigSchema, AuthenticationMiddleware, AuthorizationMiddleware, BaseQueryBuilder, BaseUnitOfWork, type CacheConfig, type CacheEntry, type CacheOptions, type CacheStats, CancellationToken, CircuitBreaker, type CircuitBreakerOptions, type CircuitBreakerStats, CircuitState, Color, type ConfigSchema, type ConfigValidationError, type ConfigValidationResult, ConfigValidator, ConflictError, Container, type CookieOptions, CoreKeys, CorsMiddleware, DatabaseConfigSchema, DateRange, type DeepPartial, DomainEvents, DtoMapper, Email, EmailConfigSchema, Entity, ErrorHandlingMiddleware, EventBus, type EventBusOptions, type EventHandler, type EventType, EventTypes, type FieldError, type FieldRule, type FieldSchema, ForbiddenError, type FormSchema, FormValidator, Guard, type GuardResponse, type HttpMethod, HttpStatus, type IApiError, type IApiResponse, type IApiResponseMeta, type IAppConfig, type IAuthResponse, type IBaseNotification, type IBrowserStorage, type ICache, type ICancellationToken, type ICircuitBreaker, type IConfigValidator, type IContainer, type ICookieAdapter, type IDataNotification, type IDomainEvent, type IEmailNotification, type IEmailService, type IEncryptionService, type IEvent, type IEventBus, type IEventSubscription, type IFormValidator, type IGuardArgument, type IHashingService, type IHttpClient, type IHttpRequest, type IHttpResponse, type ILogger, type IMiddleware, type IMiddlewareContext, type IMiddlewarePipeline, INJECTABLE_METADATA_KEY, INJECT_METADATA_KEY, type INotificationRequest, type INotificationService, type IPaginatedResponse, type IPaginationRequest, type IQueryBuilder, type IRateLimiter, type IRepository, type ISessionManager, type ISmsNotification, type ISmsService, type ISoapClient, type IStorageAdapter, type ITelegramNotification, type ITelegramService, type ITokenPayload, type ITokenService, type ITransaction, type ITransactionManager, type ITranslator, type IUnitOfWork, type IUseCase, type IWebSocketClient, type IWebSocketNotification, type IWebSocketServer, type IWebSocketService, type IWhatsappNotification, type IWhatsappService, InMemoryAdapter, LocalStorageAdapter, LocalizationService, LoggingMiddleware, Mapper, MiddlewareContext, type MiddlewareHandler, type MiddlewareOptions, MiddlewarePipeline, Money, NativeWebSocketAdapter, type NextFunction, NotFoundError, NotImplementedError, NotificationChannel, type Operator, PermissionDeniedError, PersistenceMapper, PhoneNumber, QueryBuilderExtensions, type QueryCondition, QueryHelpers, type QueryOptions, type QueryOrder, RateLimitAlgorithm, RateLimitMiddleware, type RateLimitOptions, type RateLimitResult, RateLimiter, RedisAdapter, type RedisConfig, RegexPatterns, Result, type SearchParams, ServerConfigSchema, type ServiceDescriptor, ServiceLifetime, ServiceTokens, ServiceUnavailableError, SocketIOClientAdapter, SocketIOServerAdapter, type SortDirection, type StorageOptions, type StoredItem, type StructuredError, TenantId, TimeoutMiddleware, TokenBucketRateLimiter, TransactionIsolationLevel, type TransactionOptions, URL, UnauthorizedError, UnexpectedError, UniqueEntityID, ValidationError, ValidationMiddleware, type ValidationResult, type ValidationRule, type ValidationRuleFn, ValueObject, type WebSocketClient, type WebSocketConfig, type WebSocketMessage, type WebSocketRoom, type WebSocketStats, alpha, alphanumeric, asyncUnique, confirmed, creditCard, custom, deepEqual, email, en, fileType, futureDate, iban, ipv4, isError, isIdle, isLoading, isSuccess, jsonString, macAddress, max, maxFileSize, maxLength, min, minAge, minLength, numeric, pastDate, pattern, phone, required, strongPassword, tr, url };
+export { AggregateRoot, ApiResponse, AppConfigSchema, AppError, ApplicationError, AsyncState, AuthConfigSchema, AuthenticationMiddleware, AuthorizationMiddleware, BaseQueryBuilder, BaseUnitOfWork, type CacheConfig, type CacheEntry, type CacheOptions, type CacheStats, CancellationToken, CircuitBreaker, type CircuitBreakerOptions, type CircuitBreakerStats, CircuitState, Color, type ConfigSchema, type ConfigValidationError, type ConfigValidationResult, ConfigValidator, ConflictError, Container, type CookieOptions, type CoreError, CoreKeys, CorsMiddleware, DatabaseConfigSchema, DateRange, type DeepPartial, DomainEvents, DtoMapper, Email, EmailConfigSchema, Entity, ErrorHandlingMiddleware, EventBus, type EventBusOptions, type EventHandler, type EventType, EventTypes, type FieldError, type FieldRule, type FieldSchema, ForbiddenError, type FormSchema, FormValidator, Guard, type GuardResponse, type HttpMethod, HttpStatus, type IApiError, type IApiResponse, type IApiResponseMeta, type IAppConfig, type IAuthResponse, type IBaseNotification, type IBrowserStorage, type ICache, type ICancellationToken, type ICircuitBreaker, type IConfigValidator, type IContainer, type ICookieAdapter, type IDataNotification, type IDomainEvent, type IEmailNotification, type IEmailService, type IEncryptionService, type IEvent, type IEventBus, type IEventSubscription, type IFormValidator, type IGuardArgument, type IHashingService, type IHttpClient, type IHttpRequest, type IHttpResponse, type ILogger, type IMiddleware, type IMiddlewareContext, type IMiddlewarePipeline, INJECTABLE_METADATA_KEY, INJECT_METADATA_KEY, type INotificationRequest, type INotificationService, type IPaginatedResponse, type IPaginationRequest, type IQueryBuilder, type IRateLimiter, type IRepository, type ISessionManager, type ISmsNotification, type ISmsService, type ISoapClient, type IStorageAdapter, type ITelegramNotification, type ITelegramService, type ITokenPayload, type ITokenService, type ITransaction, type ITransactionManager, type ITranslator, type IUnitOfWork, type IUseCase, type IWebSocketClient, type IWebSocketNotification, type IWebSocketServer, type IWebSocketService, type IWhatsappNotification, type IWhatsappService, InMemoryAdapter, LocalStorageAdapter, LocalizationService, LoggingMiddleware, Mapper, MiddlewareContext, type MiddlewareHandler, type MiddlewareOptions, MiddlewarePipeline, Money, NativeWebSocketAdapter, type NextFunction, NotFoundError, NotImplementedError, NotificationChannel, type Operator, PermissionDeniedError, PersistenceMapper, PhoneNumber, QueryBuilderExtensions, type QueryCondition, QueryHelpers, type QueryOptions, type QueryOrder, RateLimitAlgorithm, RateLimitMiddleware, type RateLimitOptions, type RateLimitResult, RateLimiter, RedisAdapter, type RedisConfig, RegexPatterns, Result, type SearchParams, ServerConfigSchema, type ServiceDescriptor, ServiceLifetime, ServiceTokens, ServiceUnavailableError, SocketIOClientAdapter, SocketIOServerAdapter, type SortDirection, type StorageOptions, type StoredItem, type StructuredError, TenantId, TimeoutMiddleware, TokenBucketRateLimiter, TransactionIsolationLevel, type TransactionOptions, URL, UnauthorizedError, UnexpectedError, UniqueEntityID, ValidationError, ValidationMiddleware, type ValidationResult, type ValidationRule, type ValidationRuleFn, ValueObject, type WebSocketClient, type WebSocketConfig, type WebSocketMessage, type WebSocketRoom, type WebSocketStats, alpha, alphanumeric, asyncUnique, confirmed, creditCard, custom, deepEqual, email, en, fileType, futureDate, iban, ipv4, isError, isIdle, isLoading, isSuccess, jsonString, macAddress, max, maxFileSize, maxLength, min, minAge, minLength, numeric, pastDate, pattern, phone, required, strongPassword, tr, url };
