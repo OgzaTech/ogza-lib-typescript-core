@@ -1393,173 +1393,98 @@ var Entity = class {
   }
 };
 
-// src/domain/events/DomainEvents.ts
-var DomainEvents = class {
-  /**
-   * Event dinleyici kaydeder (Idempotent)
-   * Aynı subscriberId ile tekrar kayıt yapılırsa güncellenir
-   */
-  static register(callback, eventClassName, subscriberId) {
-    if (!this.handlersMap.has(eventClassName)) {
-      this.handlersMap.set(eventClassName, /* @__PURE__ */ new Map());
-    }
-    const subscribers = this.handlersMap.get(eventClassName);
-    subscribers.set(subscriberId, callback);
-    console.log(
-      `[DomainEvents] '${subscriberId}' subscribed to '${eventClassName}'. Total: ${subscribers.size}`
-    );
-  }
-  /**
-   * Event dinleyici kaydını siler
-   */
-  static unregister(eventClassName, subscriberId) {
-    if (this.handlersMap.has(eventClassName)) {
-      const subscribers = this.handlersMap.get(eventClassName);
-      const deleted = subscribers.delete(subscriberId);
-      if (deleted) {
-        console.log(`[DomainEvents] '${subscriberId}' unsubscribed from '${eventClassName}'`);
-      }
-      if (subscribers.size === 0) {
-        this.handlersMap.delete(eventClassName);
-      }
-    }
-  }
-  /**
-   * Event'i hemen dispatch eder
-   */
-  static dispatch(event) {
-    const eventClassName = event.constructor.name;
-    if (this.handlersMap.has(eventClassName)) {
-      const subscribers = this.handlersMap.get(eventClassName);
-      for (const [subscriberId, handler] of subscribers.entries()) {
-        try {
-          handler(event);
-        } catch (error) {
-          console.error(
-            `[DomainEvents] Handler '${subscriberId}' failed for '${eventClassName}':`,
-            error
-          );
-        }
-      }
-    }
-  }
-  /**
-   * Aggregate'i dispatch listesine ekler
-   */
-  static markAggregateForDispatch(aggregate) {
-    const found = this.markedAggregates.find((a) => a.equals(aggregate));
-    if (!found) {
-      this.markedAggregates.push(aggregate);
-    }
-  }
-  /**
-   * Belirli bir aggregate'in tüm event'lerini dispatch eder
-   */
-  static dispatchEventsForAggregate(id) {
-    const aggregate = this.markedAggregates.find((a) => a["_id"].equals(id));
-    if (aggregate) {
-      aggregate.domainEvents.forEach((event) => {
-        this.dispatch(event);
-      });
-      aggregate.clearEvents();
-      this.markedAggregates = this.markedAggregates.filter((a) => !a.equals(aggregate));
-    }
-  }
-  /**
-   * Tüm handler'ları temizler (Test için)
-   */
-  static clearHandlers() {
-    this.handlersMap.clear();
-    console.log("[DomainEvents] All handlers cleared");
-  }
-  /**
-   * Bekleyen aggregate'leri temizler (Test için)
-   */
-  static clearMarkedAggregates() {
-    this.markedAggregates = [];
-    console.log("[DomainEvents] All marked aggregates cleared");
-  }
-  /**
-   * Hem handler'ları hem aggregate'leri temizler (Test için)
-   */
-  static clearAll() {
-    this.clearHandlers();
-    this.clearMarkedAggregates();
-  }
-  /**
-   * Debug için mevcut durumu gösterir
-   */
-  static getState() {
-    return {
-      registeredEvents: Array.from(this.handlersMap.keys()),
-      subscriberCounts: Array.from(this.handlersMap.entries()).map(([event, subs]) => ({
-        event,
-        count: subs.size
-      })),
-      markedAggregatesCount: this.markedAggregates.length
-    };
-  }
-};
-// Event adı -> (Subscriber ID -> Handler fonksiyonu)
-DomainEvents.handlersMap = /* @__PURE__ */ new Map();
-// Dispatch bekleyen aggregate'ler
-DomainEvents.markedAggregates = [];
-
 // src/domain/AggregateRoot.ts
-var AggregateRoot = class _AggregateRoot extends Entity {
+var AggregateRoot = class extends Entity {
   constructor() {
     super(...arguments);
     this._domainEvents = [];
   }
-  /**
-   * Logger instance'ını static olarak set eder
-   * Application başlangıcında bir kez çağrılmalı
-   */
-  static setLogger(logger) {
-    _AggregateRoot._logger = logger;
-  }
-  /**
-   * Domain event listesini döndürür
-   */
   get domainEvents() {
-    return this._domainEvents;
+    return [...this._domainEvents];
   }
-  /**
-   * Aggregate'e yeni bir domain event ekler
-   * Event otomatik olarak dispatch için işaretlenir
-   */
   addDomainEvent(domainEvent) {
     this._domainEvents.push(domainEvent);
-    DomainEvents.markAggregateForDispatch(this);
-    this.logDomainEventAdded(domainEvent);
   }
-  /**
-   * Tüm domain event'leri temizler
-   * Genelde dispatch sonrası çağrılır
-   */
   clearEvents() {
     this._domainEvents = [];
-  }
-  /**
-   * Domain event ekleme loglaması (opsiyonel)
-   * Logger inject edilmişse çalışır, yoksa sessiz kalır
-   */
-  logDomainEventAdded(domainEvent) {
-    if (_AggregateRoot._logger) {
-      const aggregateName = this.constructor.name;
-      const eventName = domainEvent.constructor.name;
-      _AggregateRoot._logger.debug("Domain event added", {
-        aggregate: aggregateName,
-        event: eventName,
-        aggregateId: this.id.toString()
-      });
-    }
   }
 };
 
 // src/domain/TenantId.ts
 var TenantId = class extends UniqueEntityID {
 };
+
+// src/domain/events/DomainEvents.ts
+var DomainEvents = class {
+  /**
+   * Event dinleyici kaydeder (Idempotent — aynı subscriberId ile tekrar register günceller)
+   */
+  static register(callback, eventClassName, subscriberId) {
+    if (!this.handlersMap.has(eventClassName)) {
+      this.handlersMap.set(eventClassName, /* @__PURE__ */ new Map());
+    }
+    this.handlersMap.get(eventClassName).set(subscriberId, callback);
+  }
+  /**
+   * Event dinleyici kaydını siler
+   */
+  static unregister(eventClassName, subscriberId) {
+    const subscribers = this.handlersMap.get(eventClassName);
+    if (!subscribers) return;
+    subscribers.delete(subscriberId);
+    if (subscribers.size === 0) {
+      this.handlersMap.delete(eventClassName);
+    }
+  }
+  /**
+   * Event'i dispatch eder. Async handler'lar await edilir.
+   * Handler hataları yutulmaz — console.error ile loglanır ve sonraki handler'a geçilir.
+   */
+  static async dispatch(event) {
+    const eventClassName = event.constructor.name;
+    const subscribers = this.handlersMap.get(eventClassName);
+    if (!subscribers) return;
+    for (const [subscriberId, handler] of subscribers.entries()) {
+      try {
+        await handler(event);
+      } catch (error) {
+        console.error(
+          `[DomainEvents] Handler '${subscriberId}' failed for '${eventClassName}':`,
+          error
+        );
+      }
+    }
+  }
+  /**
+   * Aggregate'in tüm bekleyen event'lerini dispatch eder, ardından temizler.
+   * Repository.save() sonrasında uygulama katmanından çağrılır.
+   */
+  static async dispatchEventsForAggregate(aggregate) {
+    for (const event of aggregate.domainEvents) {
+      await this.dispatch(event);
+    }
+    aggregate.clearEvents();
+  }
+  /** Tüm handler'ları temizler (test için) */
+  static clearHandlers() {
+    this.handlersMap.clear();
+  }
+  /** Tüm handler'ları temizler (test için — clearHandlers takma adı) */
+  static clearAll() {
+    this.clearHandlers();
+  }
+  /** Debug için mevcut handler durumunu döndürür */
+  static getState() {
+    return {
+      registeredEvents: Array.from(this.handlersMap.keys()),
+      subscriberCounts: Array.from(this.handlersMap.entries()).map(([event, subs]) => ({
+        event,
+        count: subs.size
+      }))
+    };
+  }
+};
+DomainEvents.handlersMap = /* @__PURE__ */ new Map();
 
 // src/domain/common/Email.ts
 var Email = class _Email extends ValueObject {
@@ -3762,60 +3687,118 @@ var TransactionIsolationLevel = /* @__PURE__ */ ((TransactionIsolationLevel2) =>
 // src/infrastructure/database/BaseUnitOfWork.ts
 var BaseUnitOfWork = class {
   constructor() {
-    this._isActive = false;
+    this._state = "IDLE";
   }
   isActive() {
-    return this._isActive;
+    return this._state === "ACTIVE";
+  }
+  getState() {
+    return this._state;
   }
   async begin() {
-    if (this._isActive) {
-      return Result.fail("Transaction already active");
+    if (this._state !== "IDLE") {
+      return Result.fail(`Cannot begin: transaction is in state '${this._state}'`);
     }
-    const result = await this.beginTransaction();
-    if (result.isSuccess) {
-      this._isActive = true;
+    this._state = "BEGINNING";
+    try {
+      const result = await this.beginTransaction();
+      if (result.isSuccess) {
+        this._state = "ACTIVE";
+      } else {
+        this._state = "IDLE";
+      }
+      return result;
+    } catch (err) {
+      this._state = "FAILED";
+      return Result.fail(`Begin threw: ${err}`);
     }
-    return result;
   }
   async commit() {
-    if (!this._isActive) {
-      return Result.fail("No active transaction");
+    if (this._state !== "ACTIVE") {
+      return Result.fail(`Cannot commit: transaction is in state '${this._state}'`);
     }
-    const result = await this.commitTransaction();
-    this._isActive = false;
-    return result;
+    this._state = "COMMITTING";
+    let commitResult;
+    try {
+      commitResult = await this.commitTransaction();
+    } catch (commitErr) {
+      this._state = "UNKNOWN";
+      return Result.fail(`Commit threw (state unknown): ${commitErr}`);
+    }
+    if (commitResult.isSuccess) {
+      this._state = "IDLE";
+      return commitResult;
+    }
+    this._state = "ROLLING_BACK";
+    let rollbackError;
+    try {
+      const rbResult = await this.rollbackTransaction();
+      if (rbResult.isFailure) {
+        this._state = "FAILED";
+        rollbackError = String(rbResult.error);
+      } else {
+        this._state = "IDLE";
+      }
+    } catch (e) {
+      this._state = "FAILED";
+      rollbackError = String(e);
+    }
+    const commitMsg = rollbackError ? `Commit failed: ${commitResult.error}. Rollback also failed: ${rollbackError}` : `Commit failed: ${commitResult.error}`;
+    return Result.fail(commitMsg);
   }
   async rollback() {
-    if (!this._isActive) {
-      return Result.fail("No active transaction");
+    if (this._state !== "ACTIVE" && this._state !== "COMMITTING") {
+      return Result.fail(`Cannot rollback: transaction is in state '${this._state}'`);
     }
-    const result = await this.rollbackTransaction();
-    this._isActive = false;
-    return result;
+    this._state = "ROLLING_BACK";
+    try {
+      const result = await this.rollbackTransaction();
+      this._state = result.isFailure ? "FAILED" : "IDLE";
+      return result;
+    } catch (err) {
+      this._state = "FAILED";
+      return Result.fail(`Rollback threw: ${err}`);
+    }
   }
   /**
-   * Transaction içinde iş yap - auto commit/rollback
+   * Transaction içinde iş yap — auto commit/rollback.
+   *
+   * - work() Result.fail döndürürse: rollback, work sonucu döner
+   * - work() exception atarsa: rollback, operationError + rollbackError birlikte döner
+   * - commit başarısız: rollback denenir, hata döner
    */
   async execute(work) {
     const beginResult = await this.begin();
     if (beginResult.isFailure) {
       return Result.fail(beginResult.error);
     }
+    let workResult;
     try {
-      const workResult = await work();
-      if (workResult.isSuccess) {
-        const commitResult = await this.commit();
-        if (commitResult.isFailure) {
-          return Result.fail(`Commit failed: ${commitResult.error}`);
-        }
-        return workResult;
-      } else {
-        await this.rollback();
-        return workResult;
+      workResult = await work();
+    } catch (workErr) {
+      const { rollbackError: rollbackError2 } = await this.safeRollback();
+      const msg = rollbackError2 ? `Operation failed: ${workErr}. Rollback also failed: ${rollbackError2}` : `Operation failed: ${workErr}`;
+      return Result.fail(msg);
+    }
+    if (workResult.isSuccess) {
+      const commitResult = await this.commit();
+      if (commitResult.isFailure) {
+        return Result.fail(`Commit failed: ${commitResult.error}`);
       }
-    } catch (error) {
-      await this.rollback();
-      return Result.fail(`Transaction failed: ${error}`);
+      return workResult;
+    }
+    const { rollbackError } = await this.safeRollback();
+    if (rollbackError) {
+      return Result.fail(`${workResult.error}. Rollback also failed: ${rollbackError}`);
+    }
+    return workResult;
+  }
+  async safeRollback() {
+    try {
+      const r = await this.rollback();
+      return r.isFailure ? { rollbackError: r.error } : {};
+    } catch (e) {
+      return { rollbackError: String(e) };
     }
   }
 };
@@ -4248,33 +4231,24 @@ var INJECT_METADATA_KEY = /* @__PURE__ */ Symbol("inject");
 var Container = class _Container {
   constructor(parent) {
     this.services = /* @__PURE__ */ new Map();
-    this.singletons = /* @__PURE__ */ new Map();
+    this.singletonInstances = /* @__PURE__ */ new Map();
+    this.singletonPromises = /* @__PURE__ */ new Map();
     this.scopedInstances = /* @__PURE__ */ new Map();
+    this.disposed = false;
+    this.resolveStack = [];
     this.parent = parent;
   }
   registerTransient(token, factory) {
-    this.services.set(token, {
-      token,
-      factory,
-      lifetime: "TRANSIENT" /* Transient */
-    });
+    this.services.set(token, { token, factory, lifetime: "TRANSIENT" /* Transient */ });
   }
   registerSingleton(token, factory) {
-    this.services.set(token, {
-      token,
-      factory,
-      lifetime: "SINGLETON" /* Singleton */
-    });
+    this.services.set(token, { token, factory, lifetime: "SINGLETON" /* Singleton */ });
   }
   registerScoped(token, factory) {
-    this.services.set(token, {
-      token,
-      factory,
-      lifetime: "SCOPED" /* Scoped */
-    });
+    this.services.set(token, { token, factory, lifetime: "SCOPED" /* Scoped */ });
   }
   registerInstance(token, instance) {
-    this.singletons.set(token, instance);
+    this.root.singletonInstances.set(token, instance);
     this.services.set(token, {
       token,
       factory: () => instance,
@@ -4283,101 +4257,129 @@ var Container = class _Container {
   }
   resolve(token) {
     try {
-      const instance = this.resolveInternal(token);
-      return Result.ok(instance);
+      return Result.ok(this.resolveInternal(token));
     } catch (error) {
       return Result.fail(`Failed to resolve '${String(token)}': ${error}`);
     }
   }
   async resolveAsync(token) {
     try {
-      const instance = await this.resolveInternalAsync(token);
-      return Result.ok(instance);
+      return Result.ok(await this.resolveInternalAsync(token));
     } catch (error) {
       return Result.fail(`Failed to resolve '${String(token)}': ${error}`);
     }
   }
   isRegistered(token) {
-    return this.services.has(token) || (this.parent?.isRegistered(token) ?? false);
+    return this.findDescriptor(token) !== void 0;
   }
   clear() {
     this.services.clear();
-    this.singletons.clear();
+    this.singletonInstances.clear();
+    this.singletonPromises.clear();
     this.scopedInstances.clear();
   }
   createScope() {
     return new _Container(this);
   }
+  dispose() {
+    this.scopedInstances.clear();
+    this.singletonPromises.clear();
+    this.disposed = true;
+  }
+  get root() {
+    return this.parent ? this.parent.root : this;
+  }
+  findDescriptor(token) {
+    return this.services.get(token) ?? this.parent?.findDescriptor(token);
+  }
   resolveInternal(token) {
-    const descriptor = this.services.get(token);
+    if (this.disposed) {
+      throw new Error(`Container is disposed`);
+    }
+    const descriptor = this.findDescriptor(token);
     if (!descriptor) {
-      if (this.parent) {
-        return this.parent.resolveInternal(token);
-      }
       throw new Error(`Service '${String(token)}' not registered`);
     }
-    switch (descriptor.lifetime) {
-      case "SINGLETON" /* Singleton */:
-        return this.resolveSingleton(token, descriptor);
-      case "SCOPED" /* Scoped */:
-        return this.resolveScoped(token, descriptor);
-      case "TRANSIENT" /* Transient */:
-      default:
-        return descriptor.factory();
+    if (this.resolveStack.some((f) => f.token === token)) {
+      throw new Error(`Circular dependency detected for '${String(token)}'`);
+    }
+    this.resolveStack.push({ token, lifetime: descriptor.lifetime });
+    try {
+      switch (descriptor.lifetime) {
+        case "SINGLETON" /* Singleton */: {
+          const root = this.root;
+          if (root.singletonInstances.has(token)) {
+            return root.singletonInstances.get(token);
+          }
+          const instance = descriptor.factory();
+          root.singletonInstances.set(token, instance);
+          return instance;
+        }
+        case "SCOPED" /* Scoped */: {
+          const parentInStack = this.resolveStack.slice(0, -1).some((f) => f.lifetime === "SINGLETON" /* Singleton */);
+          if (parentInStack) {
+            throw new Error(
+              `Captive dependency: Singleton cannot capture Scoped service '${String(token)}'`
+            );
+          }
+          if (this.scopedInstances.has(token)) {
+            return this.scopedInstances.get(token);
+          }
+          const instance = descriptor.factory();
+          this.scopedInstances.set(token, instance);
+          return instance;
+        }
+        case "TRANSIENT" /* Transient */:
+        default:
+          return descriptor.factory();
+      }
+    } finally {
+      this.resolveStack.pop();
     }
   }
   async resolveInternalAsync(token) {
-    const descriptor = this.services.get(token);
+    if (this.disposed) {
+      throw new Error(`Container is disposed`);
+    }
+    const descriptor = this.findDescriptor(token);
     if (!descriptor) {
-      if (this.parent) {
-        return this.parent.resolveInternalAsync(token);
-      }
       throw new Error(`Service '${String(token)}' not registered`);
     }
     switch (descriptor.lifetime) {
-      case "SINGLETON" /* Singleton */:
-        return this.resolveSingletonAsync(token, descriptor);
-      case "SCOPED" /* Scoped */:
-        return this.resolveScopedAsync(token, descriptor);
+      case "SINGLETON" /* Singleton */: {
+        const root = this.root;
+        if (root.singletonInstances.has(token)) {
+          return root.singletonInstances.get(token);
+        }
+        if (root.singletonPromises.has(token)) {
+          return await root.singletonPromises.get(token);
+        }
+        const promise = Promise.resolve(descriptor.factory()).then((instance) => {
+          root.singletonInstances.set(token, instance);
+          root.singletonPromises.delete(token);
+          return instance;
+        }).catch((err) => {
+          root.singletonPromises.delete(token);
+          throw err;
+        });
+        root.singletonPromises.set(token, promise);
+        return await promise;
+      }
+      case "SCOPED" /* Scoped */: {
+        if (this.scopedInstances.has(token)) {
+          return this.scopedInstances.get(token);
+        }
+        const result = descriptor.factory();
+        const instance = result instanceof Promise ? await result : result;
+        this.scopedInstances.set(token, instance);
+        return instance;
+      }
       case "TRANSIENT" /* Transient */:
-      default:
+      default: {
         const result = descriptor.factory();
         return result instanceof Promise ? await result : result;
+      }
     }
-  }
-  resolveSingleton(token, descriptor) {
-    if (this.singletons.has(token)) {
-      return this.singletons.get(token);
-    }
-    const instance = descriptor.factory();
-    this.singletons.set(token, instance);
-    return instance;
-  }
-  async resolveSingletonAsync(token, descriptor) {
-    if (this.singletons.has(token)) {
-      return this.singletons.get(token);
-    }
-    const result = descriptor.factory();
-    const instance = result instanceof Promise ? await result : result;
-    this.singletons.set(token, instance);
-    return instance;
-  }
-  resolveScoped(token, descriptor) {
-    if (this.scopedInstances.has(token)) {
-      return this.scopedInstances.get(token);
-    }
-    const instance = descriptor.factory();
-    this.scopedInstances.set(token, instance);
-    return instance;
-  }
-  async resolveScopedAsync(token, descriptor) {
-    if (this.scopedInstances.has(token)) {
-      return this.scopedInstances.get(token);
-    }
-    const result = descriptor.factory();
-    const instance = result instanceof Promise ? await result : result;
-    this.scopedInstances.set(token, instance);
-    return instance;
   }
 };
 

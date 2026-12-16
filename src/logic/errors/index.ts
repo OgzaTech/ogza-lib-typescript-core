@@ -1,3 +1,4 @@
+export * from './CoreError';
 export * from './ApplicationError';
 export * from './ValidationError';
 export * from './UnauthorizedError';

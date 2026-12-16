@@ -35,8 +35,8 @@ export interface IUnitOfWork {
 }
 
 /**
- * Transaction Manager
- * Nested transaction desteği ile
+ * Transaction Manager — Nested transaction desteği için sözleşme.
+ * BaseUnitOfWork tarafından implement edilmez; ORM'e özgü adaptörlerde kullanılır.
  */
 export interface ITransactionManager {
   /**

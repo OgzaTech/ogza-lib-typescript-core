@@ -3,7 +3,6 @@ import { DomainEvents } from '../../domain/events/DomainEvents';
 import { IDomainEvent } from '../../domain/events/IDomainEvent';
 import { UniqueEntityID } from '../../domain/UniqueEntityID';
 
-// Mock Event
 class UserCreatedEvent implements IDomainEvent {
   public dateTimeOccurred: Date;
   public user: MockUserAggregate;
@@ -32,7 +31,6 @@ class UserUpdatedEvent implements IDomainEvent {
   }
 }
 
-// Mock Aggregate
 class MockUserAggregate extends AggregateRoot<{ name: string }> {
   get id(): UniqueEntityID { return this._id; }
 
@@ -53,14 +51,12 @@ class MockUserAggregate extends AggregateRoot<{ name: string }> {
 }
 
 describe('AggregateRoot & DomainEvents', () => {
-  
+
   beforeEach(() => {
-    // Her testten önce state'i tamamen temizle
     DomainEvents.clearAll();
   });
 
   afterEach(() => {
-    // Her testten sonra da temizle (double safety)
     DomainEvents.clearAll();
   });
 
@@ -73,7 +69,7 @@ describe('AggregateRoot & DomainEvents', () => {
       expect(state.registeredEvents).toContain(UserCreatedEvent.name);
     });
 
-    it('should replace handler with same subscriberId (idempotent)', () => {
+    it('should replace handler with same subscriberId (idempotent)', async () => {
       const handler1 = jest.fn();
       const handler2 = jest.fn();
 
@@ -81,13 +77,13 @@ describe('AggregateRoot & DomainEvents', () => {
       DomainEvents.register(handler2, UserCreatedEvent.name, 'same-id');
 
       const user = MockUserAggregate.create('Test');
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
       expect(handler1).not.toHaveBeenCalled();
       expect(handler2).toHaveBeenCalledTimes(1);
     });
 
-    it('should allow multiple handlers for same event', () => {
+    it('should allow multiple handlers for same event', async () => {
       const handler1 = jest.fn();
       const handler2 = jest.fn();
 
@@ -95,7 +91,7 @@ describe('AggregateRoot & DomainEvents', () => {
       DomainEvents.register(handler2, UserCreatedEvent.name, 'handler-2');
 
       const user = MockUserAggregate.create('Test');
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
       expect(handler1).toHaveBeenCalledTimes(1);
       expect(handler2).toHaveBeenCalledTimes(1);
@@ -103,28 +99,28 @@ describe('AggregateRoot & DomainEvents', () => {
   });
 
   describe('Event Unregistration', () => {
-    it('should unregister handler', () => {
+    it('should unregister handler', async () => {
       const handler = jest.fn();
       DomainEvents.register(handler, UserCreatedEvent.name, 'test-handler');
       DomainEvents.unregister(UserCreatedEvent.name, 'test-handler');
 
       const user = MockUserAggregate.create('Test');
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
       expect(handler).not.toHaveBeenCalled();
     });
 
-    it('should not affect other handlers when unregistering one', () => {
+    it('should not affect other handlers when unregistering one', async () => {
       const handler1 = jest.fn();
       const handler2 = jest.fn();
 
       DomainEvents.register(handler1, UserCreatedEvent.name, 'handler-1');
       DomainEvents.register(handler2, UserCreatedEvent.name, 'handler-2');
-      
+
       DomainEvents.unregister(UserCreatedEvent.name, 'handler-1');
 
       const user = MockUserAggregate.create('Test');
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
       expect(handler1).not.toHaveBeenCalled();
       expect(handler2).toHaveBeenCalledTimes(1);
@@ -132,24 +128,21 @@ describe('AggregateRoot & DomainEvents', () => {
   });
 
   describe('Event Dispatch', () => {
-    it('should dispatch event when aggregate is saved', () => {
+    it('should dispatch event when aggregate is saved', async () => {
       const handler = jest.fn();
       DomainEvents.register(handler, UserCreatedEvent.name, 'test-handler');
 
       const user = MockUserAggregate.create('Oğuzhan');
-      
-      // Henüz dispatch edilmedi
+
       expect(handler).not.toHaveBeenCalled();
 
-      // Veritabanına kaydetmiş gibi dispatch
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
-      // Şimdi çalışmalı
       expect(handler).toHaveBeenCalledTimes(1);
-      expect(user.domainEvents.length).toBe(0); // Event'ler temizlendi mi?
+      expect(user.domainEvents.length).toBe(0);
     });
 
-    it('should dispatch multiple events from same aggregate', () => {
+    it('should dispatch multiple events from same aggregate', async () => {
       const createHandler = jest.fn();
       const updateHandler = jest.fn();
 
@@ -159,78 +152,108 @@ describe('AggregateRoot & DomainEvents', () => {
       const user = MockUserAggregate.create('John');
       user.updateName('Jane');
 
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
       expect(createHandler).toHaveBeenCalledTimes(1);
       expect(updateHandler).toHaveBeenCalledTimes(1);
     });
 
-    it('should pass event to handler', () => {
+    it('should pass event to handler', async () => {
       const handler = jest.fn();
       DomainEvents.register(handler, UserCreatedEvent.name, 'test-handler');
 
       const user = MockUserAggregate.create('Test');
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
       const event = handler.mock.calls[0][0] as UserCreatedEvent;
       expect(event).toBeInstanceOf(UserCreatedEvent);
       expect(event.user.props.name).toBe('Test');
     });
+
+    it('should await async handlers', async () => {
+      const sequence: string[] = [];
+      const asyncHandler = jest.fn(async () => {
+        await new Promise<void>((r) => setTimeout(r, 10));
+        sequence.push('handler-done');
+      });
+
+      DomainEvents.register(asyncHandler, UserCreatedEvent.name, 'async-handler');
+
+      const user = MockUserAggregate.create('Test');
+      await DomainEvents.dispatchEventsForAggregate(user);
+      sequence.push('dispatch-done');
+
+      expect(sequence).toEqual(['handler-done', 'dispatch-done']);
+    });
   });
 
-  describe('Marked Aggregates Management', () => {
-    it('should mark aggregate for dispatch', () => {
+  describe('Aggregate Event Ownership', () => {
+    it('should collect events on aggregate without auto-dispatch', () => {
       const user = MockUserAggregate.create('Test');
-      
-      const stateBefore = DomainEvents.getState();
-      expect(stateBefore.markedAggregatesCount).toBe(1);
+      expect(user.domainEvents.length).toBe(1);
     });
 
-    it('should clear marked aggregates after dispatch', () => {
-      const user = MockUserAggregate.create('Test');
-      DomainEvents.dispatchEventsForAggregate(user.id);
-
-      const state = DomainEvents.getState();
-      expect(state.markedAggregatesCount).toBe(0);
-    });
-
-    it('should not mark same aggregate twice', () => {
+    it('should accumulate multiple events before dispatch', () => {
       const user = MockUserAggregate.create('Test');
       user.updateName('Updated');
-
-      // Aynı aggregate 2 event ekledi ama sadece 1 kez marklı olmalı
-      const state = DomainEvents.getState();
-      expect(state.markedAggregatesCount).toBe(1);
+      expect(user.domainEvents.length).toBe(2);
     });
 
-    it('should clear marked aggregates manually', () => {
-      MockUserAggregate.create('Test1');
-      MockUserAggregate.create('Test2');
+    it('should clear events after dispatch', async () => {
+      const user = MockUserAggregate.create('Test');
+      await DomainEvents.dispatchEventsForAggregate(user);
+      expect(user.domainEvents.length).toBe(0);
+    });
 
-      expect(DomainEvents.getState().markedAggregatesCount).toBe(2);
+    it('two aggregates own their events independently', async () => {
+      const handler = jest.fn();
+      DomainEvents.register(handler, UserCreatedEvent.name, 'h');
 
-      DomainEvents.clearMarkedAggregates();
+      const user1 = MockUserAggregate.create('A');
+      const user2 = MockUserAggregate.create('B');
 
-      expect(DomainEvents.getState().markedAggregatesCount).toBe(0);
+      await DomainEvents.dispatchEventsForAggregate(user1);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(user1.domainEvents.length).toBe(0);
+      expect(user2.domainEvents.length).toBe(1);
     });
   });
 
   describe('Error Handling', () => {
-    it('should continue dispatching even if handler throws', () => {
+    it('should continue dispatching even if handler throws', async () => {
       const errorHandler = jest.fn(() => { throw new Error('Handler error'); });
       const successHandler = jest.fn();
 
-      // Konsol hatası mockla
       const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
 
       DomainEvents.register(errorHandler, UserCreatedEvent.name, 'error-handler');
       DomainEvents.register(successHandler, UserCreatedEvent.name, 'success-handler');
 
       const user = MockUserAggregate.create('Test');
-      DomainEvents.dispatchEventsForAggregate(user.id);
+      await DomainEvents.dispatchEventsForAggregate(user);
 
       expect(errorHandler).toHaveBeenCalled();
-      expect(successHandler).toHaveBeenCalled(); // İkinci handler çalışmalı
+      expect(successHandler).toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalled();
+
+      consoleErrorSpy.mockRestore();
+    });
+
+    it('should continue dispatching even if async handler rejects', async () => {
+      const errorHandler = jest.fn(async () => { throw new Error('Async handler error'); });
+      const successHandler = jest.fn();
+
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
+
+      DomainEvents.register(errorHandler, UserCreatedEvent.name, 'error-handler');
+      DomainEvents.register(successHandler, UserCreatedEvent.name, 'success-handler');
+
+      const user = MockUserAggregate.create('Test');
+      await DomainEvents.dispatchEventsForAggregate(user);
+
+      expect(errorHandler).toHaveBeenCalled();
+      expect(successHandler).toHaveBeenCalled();
       expect(consoleErrorSpy).toHaveBeenCalled();
 
       consoleErrorSpy.mockRestore();
@@ -248,15 +271,13 @@ describe('AggregateRoot & DomainEvents', () => {
       expect(state.registeredEvents.length).toBe(0);
     });
 
-    it('should clear both handlers and aggregates', () => {
+    it('clearAll should remove all handlers', () => {
       DomainEvents.register(jest.fn(), UserCreatedEvent.name, 'handler');
-      MockUserAggregate.create('Test');
 
       DomainEvents.clearAll();
 
       const state = DomainEvents.getState();
       expect(state.registeredEvents.length).toBe(0);
-      expect(state.markedAggregatesCount).toBe(0);
     });
   });
 });

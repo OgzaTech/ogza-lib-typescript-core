@@ -98,6 +98,11 @@ export interface IContainer {
    * Child scope oluştur (scoped services için)
    */
   createScope(): IContainer;
+
+  /**
+   * Scope'u kapat — scoped instance'ları temizle, yeniden kullanım yasak
+   */
+  dispose(): void;
 }
 
 /**
